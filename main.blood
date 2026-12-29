@@ -1,0 +1,433 @@
+namespace serpentrail
+
+// Serpentrail: Snake for the browser, built on blood_game_kit.
+// The host owns two buffers in wasm memory:
+//   state: u32 slots (little endian)
+//   fb:    160 x 120 RGBA bytes
+
+pub const W: i32 = 160
+pub const H: i32 = 120
+pub const CELL: i32 = 8
+pub const COLS: i32 = 20
+pub const ROWS: i32 = 14
+pub const TOP: i32 = 8
+pub const MAX_LEN: u32 = 280
+pub const STATE_BYTES: u64 = 2048
+
+pub const PH_TITLE: u32 = 0
+pub const PH_PLAY: u32 = 1
+pub const PH_PAUSE: u32 = 2
+pub const PH_OVER: u32 = 3
+pub const PH_WON: u32 = 4
+
+pub const S_MAGIC: u64 = 0
+pub const S_FRAME: u64 = 1
+pub const S_SCENE: u64 = 2
+pub const S_TIMER: u64 = 3
+pub const S_DIR: u64 = 4
+pub const S_NEXT: u64 = 5
+pub const S_LEN: u64 = 6
+pub const S_FOOD_X: u64 = 7
+pub const S_FOOD_Y: u64 = 8
+pub const S_SCORE: u64 = 9
+pub const S_BEST: u64 = 10
+pub const S_EVENTS: u64 = 11
+pub const S_RNG: u64 = 12
+pub const S_PREV: u64 = 13
+pub const S_MOVE: u64 = 14
+pub const S_SPEED: u64 = 15
+pub const S_GROW: u64 = 16
+pub const S_NEWBEST: u64 = 18
+pub const S_NEXT2: u64 = 19
+pub const S_QCOUNT: u64 = 20
+// Body positions before the last step, used to slide the snake between cells.
+pub const PREV_BODY: u64 = 320
+pub const BODY: u64 = 32
+
+pub const EV_EAT: u32 = 1
+pub const EV_DIE: u32 = 2
+pub const EV_START: u32 = 4
+pub const EV_TURN: u32 = 8
+pub const EV_WIN: u32 = 16
+
+pub const MAGIC: u32 = 0x534e414b
+
+// Directions: 0 right, 1 down, 2 left, 3 up
+fn dx(d: u32) -> i32 {
+    if d == 0 { 1 } else if d == 2 { -1 } else { 0 }
+}
+fn dy(d: u32) -> i32 {
+    if d == 1 { 1 } else if d == 3 { -1 } else { 0 }
+}
+
+fn get(s: [u8], slot: u64) -> u32 { blood_game_kit.slot_get(s, slot) }
+fn set(mut s: [u8], slot: u64, v: u32) { blood_game_kit.slot_set(mut s, slot, v) }
+
+fn body_x(s: [u8], i: u32) -> i32 { (get(s, BODY + i.to_u64()) & 255).to_i32() }
+fn body_y(s: [u8], i: u32) -> i32 { ((get(s, BODY + i.to_u64()) >> 8) & 255).to_i32() }
+fn set_body(mut s: [u8], i: u32, x: i32, y: i32) {
+    set(mut s, BODY + i.to_u64(), x.to_u32() | (y.to_u32() << 8))
+}
+
+fn occupied(s: [u8], x: i32, y: i32, skip_tail: bool) -> bool {
+    let n = get(s, S_LEN)
+    let limit = if skip_tail && n > 0 { n - 1 } else { n }
+    for i in 0..limit {
+        if body_x(s, i) == x && body_y(s, i) == y { return true }
+    }
+    false
+}
+
+fn place_food(mut s: [u8]) {
+    let free = COLS.to_u32() * ROWS.to_u32() - get(s, S_LEN)
+    if free == 0 { return }
+    let pick = blood_game_kit.rng_below(mut s, S_RNG, free)
+    let seen = 0u32
+    for y in 0..ROWS {
+        for x in 0..COLS {
+            if !occupied(s, x, y, false) {
+                if seen == pick {
+                    set(mut s, S_FOOD_X, x.to_u32())
+                    set(mut s, S_FOOD_Y, y.to_u32())
+                    return
+                }
+                seen += 1
+            }
+        }
+    }
+}
+
+fn init_state(mut s: [u8]) {
+    let best = get(s, S_BEST)
+    blood_game_kit.state_clear(mut s)
+    set(mut s, S_MAGIC, MAGIC)
+    set(mut s, S_BEST, best)
+    blood_game_kit.rng_seed(mut s, S_RNG, 0x5eed1234)
+    blood_game_kit.scene_set(mut s, S_SCENE, S_TIMER, PH_TITLE)
+    reset_round(mut s)
+}
+
+fn reset_round(mut s: [u8]) {
+    set(mut s, S_LEN, 4)
+    set(mut s, S_DIR, 0)
+    set(mut s, S_NEXT, 0)
+    set(mut s, S_NEXT2, 0)
+    set(mut s, S_QCOUNT, 0)
+    set(mut s, S_SCORE, 0)
+    set(mut s, S_GROW, 0)
+    set(mut s, S_MOVE, 0)
+    set(mut s, S_SPEED, 9)
+    set(mut s, S_NEWBEST, 0)
+    // head at (6, 7), body trailing to the left
+    for i in 0..4u32 { set_body(mut s, i, 6 - i.to_i32(), 7) }
+    snapshot_body(mut s)
+    place_food(mut s)
+}
+
+fn start_round(mut s: [u8]) {
+    reset_round(mut s)
+    blood_game_kit.scene_set(mut s, S_SCENE, S_TIMER, PH_PLAY)
+    blood_game_kit.event_add(mut s, S_EVENTS, EV_START)
+}
+
+fn queued_dir(s: [u8], k: u32) -> u32 {
+    if k == 0 { get(s, S_NEXT) } else { get(s, S_NEXT2) }
+}
+
+fn set_queued_dir(mut s: [u8], k: u32, d: u32) {
+    if k == 0 { set(mut s, S_NEXT, d) } else { set(mut s, S_NEXT2, d) }
+}
+
+// Up to two turns can be buffered between steps, so quick double turns
+// (for example up then left) are not lost.
+fn turn(mut s: [u8], input: u32, prev: u32) {
+    let want = if blood_game_kit.pressed(input, prev, blood_game_kit.IN_RIGHT) { 0u32 }
+        else if blood_game_kit.pressed(input, prev, blood_game_kit.IN_DOWN) { 1u32 }
+        else if blood_game_kit.pressed(input, prev, blood_game_kit.IN_LEFT) { 2u32 }
+        else if blood_game_kit.pressed(input, prev, blood_game_kit.IN_UP) { 3u32 }
+        else { 99u32 }
+    if want == 99 { return }
+    let q = get(s, S_QCOUNT)
+    // Compare against the last direction that is planned, so reversals are rejected.
+    let base = if q == 0 { get(s, S_DIR) } else { queued_dir(s, q - 1) }
+    if (want + 2) % 4 == base { return }
+    if want == base { return }
+    if q >= 2 { return }
+    set_queued_dir(mut s, q, want)
+    set(mut s, S_QCOUNT, q + 1)
+    blood_game_kit.event_add(mut s, S_EVENTS, EV_TURN)
+}
+
+fn snapshot_body(mut s: [u8]) {
+    let n = get(s, S_LEN)
+    for i in 0..n {
+        set(mut s, PREV_BODY + i.to_u64(), get(s, BODY + i.to_u64()))
+    }
+}
+
+fn game_over(mut s: [u8]) {
+    if get(s, S_SCORE) > get(s, S_BEST) {
+        set(mut s, S_BEST, get(s, S_SCORE))
+        set(mut s, S_NEWBEST, 1)
+    }
+    blood_game_kit.scene_set(mut s, S_SCENE, S_TIMER, PH_OVER)
+    blood_game_kit.event_add(mut s, S_EVENTS, EV_DIE)
+}
+
+fn step_snake(mut s: [u8]) {
+    let q = get(s, S_QCOUNT)
+    if q > 0 {
+        set(mut s, S_DIR, get(s, S_NEXT))
+        set(mut s, S_NEXT, get(s, S_NEXT2))
+        set(mut s, S_QCOUNT, q - 1)
+    }
+    snapshot_body(mut s)
+    let d = get(s, S_DIR)
+    let nx = body_x(s, 0) + dx(d)
+    let ny = body_y(s, 0) + dy(d)
+    if nx < 0 || ny < 0 || nx >= COLS || ny >= ROWS {
+        game_over(mut s)
+        return
+    }
+    let eats = nx == get(s, S_FOOD_X).to_i32() && ny == get(s, S_FOOD_Y).to_i32()
+    let grow = eats || get(s, S_GROW) > 0
+    if occupied(s, nx, ny, !grow) {
+        game_over(mut s)
+        return
+    }
+    let n = get(s, S_LEN)
+    let new_len = if grow && n < MAX_LEN { n + 1 } else { n }
+    // shift body back by one, dropping the tail unless growing
+    let i = new_len
+    while i > 1 {
+        let from = i - 2
+        set_body(mut s, i - 1, body_x(s, from), body_y(s, from))
+        i -= 1
+    }
+    set_body(mut s, 0, nx, ny)
+    set(mut s, S_LEN, new_len)
+    if new_len > n {
+        // the new tail segment stays where the old tail was
+        set(mut s, PREV_BODY + n.to_u64(), get(s, PREV_BODY + (n - 1).to_u64()))
+    }
+    if get(s, S_GROW) > 0 && !eats { set(mut s, S_GROW, get(s, S_GROW) - 1) }
+    if eats {
+        set(mut s, S_SCORE, get(s, S_SCORE) + 10)
+        blood_game_kit.event_add(mut s, S_EVENTS, EV_EAT)
+        let sp = get(s, S_SPEED)
+        if get(s, S_SCORE) % 50 == 0 && sp > 4 { set(mut s, S_SPEED, sp - 1) }
+        if new_len >= MAX_LEN {
+            if get(s, S_SCORE) > get(s, S_BEST) { set(mut s, S_BEST, get(s, S_SCORE)) }
+            blood_game_kit.scene_set(mut s, S_SCENE, S_TIMER, PH_WON)
+            blood_game_kit.event_add(mut s, S_EVENTS, EV_WIN)
+            return
+        }
+        place_food(mut s)
+    }
+}
+
+fn tick_state(mut s: [u8], input: u32) -> u32 {
+    if get(s, S_MAGIC) != MAGIC { init_state(mut s) }
+    blood_game_kit.event_clear(mut s, S_EVENTS)
+    set(mut s, S_FRAME, get(s, S_FRAME) + 1)
+    let prev = get(s, S_PREV)
+    set(mut s, S_PREV, input)
+    let action = blood_game_kit.pressed(input, prev, blood_game_kit.IN_A | blood_game_kit.IN_START)
+    let pause = blood_game_kit.pressed(input, prev, blood_game_kit.IN_B | blood_game_kit.IN_SELECT)
+    let scene = blood_game_kit.scene_get(s, S_SCENE)
+    blood_game_kit.timer_tick(mut s, S_TIMER)
+
+    if scene == PH_TITLE {
+        // animate the demo snake? keep it simple: blink prompt
+        if action || blood_game_kit.pressed(input, prev, blood_game_kit.IN_UP | blood_game_kit.IN_DOWN | blood_game_kit.IN_LEFT | blood_game_kit.IN_RIGHT) {
+            start_round(mut s)
+        }
+    } else if scene == PH_PLAY {
+        if pause {
+            blood_game_kit.scene_set(mut s, S_SCENE, S_TIMER, PH_PAUSE)
+        } else {
+            turn(mut s, input, prev)
+            set(mut s, S_MOVE, get(s, S_MOVE) + 1)
+            if get(s, S_MOVE) >= get(s, S_SPEED) {
+                set(mut s, S_MOVE, 0)
+                step_snake(mut s)
+            }
+        }
+    } else if scene == PH_PAUSE {
+        if pause || action { blood_game_kit.scene_set(mut s, S_SCENE, S_TIMER, PH_PLAY) }
+    } else if scene == PH_OVER || scene == PH_WON {
+        if blood_game_kit.timer_get(s, S_TIMER) > 30 && action { start_round(mut s) }
+    }
+    blood_game_kit.event_take(s, S_EVENTS)
+}
+
+fn cell_px(c: i32) -> i32 { c * CELL }
+
+fn score_text(n: u32) -> str {
+    let w = if n >= 1000 { 4u64 } else if n >= 100 { 3u64 } else if n >= 10 { 2u64 } else { 1u64 }
+    blood_game_kit.digits(n, w)
+}
+
+fn draw_board(s: [u8], mut fb: [u8]) {
+    let bg1 = blood_game_kit.rgb(16, 22, 28)
+    let bg2 = blood_game_kit.rgb(19, 26, 33)
+    for y in 0..ROWS {
+        for x in 0..COLS {
+            let c = if (x + y) % 2 == 0 { bg1 } else { bg2 }
+            blood_game_kit.fill_rect(mut fb, W, H, cell_px(x), TOP + cell_px(y), CELL, CELL, c)
+        }
+    }
+    // food: a small red drop with a highlight
+    let fx = cell_px(get(s, S_FOOD_X).to_i32())
+    let fy = TOP + cell_px(get(s, S_FOOD_Y).to_i32())
+    let pulse = (get(s, S_FRAME) / 10) % 2 == 0
+    let red = if pulse { blood_game_kit.rgb(230, 40, 60) } else { blood_game_kit.rgb(200, 30, 50) }
+    blood_game_kit.fill_rect(mut fb, W, H, fx + 2, fy + 1, 4, 6, red)
+    blood_game_kit.fill_rect(mut fb, W, H, fx + 1, fy + 2, 6, 4, red)
+    blood_game_kit.put(mut fb, W, H, fx + 3, fy + 2, blood_game_kit.rgb(255, 170, 180))
+    blood_game_kit.put(mut fb, W, H, fx + 5, fy, blood_game_kit.rgb(80, 200, 90))
+
+    let n = get(s, S_LEN)
+    let scene = blood_game_kit.scene_get(s, S_SCENE)
+    // Slide each segment from its previous cell toward its current cell.
+    let speed = get(s, S_SPEED)
+    let moving = scene == PH_PLAY && speed > 0
+    let prog = if moving { get(s, S_MOVE).to_i32() } else { speed.to_i32() }
+    let i = n
+    while i > 0 {
+        let k = i - 1
+        let cx = body_x(s, k)
+        let cy = body_y(s, k)
+        let px = (get(s, PREV_BODY + k.to_u64()) & 255).to_i32()
+        let py = ((get(s, PREV_BODY + k.to_u64()) >> 8) & 255).to_i32()
+        let x = cell_px(px) + (cx - px) * CELL * prog / speed.to_i32()
+        let y = TOP + cell_px(py) + (cy - py) * CELL * prog / speed.to_i32()
+        let shade = if k % 2 == 0 { blood_game_kit.rgb(70, 210, 110) } else { blood_game_kit.rgb(50, 180, 95) }
+        if k == 0 {
+            blood_game_kit.fill_rect(mut fb, W, H, x, y, CELL, CELL, blood_game_kit.rgb(150, 245, 160))
+            // eyes depend on direction
+            let d = get(s, S_DIR)
+            let ex = if d == 0 { 5 } else if d == 2 { 1 } else { 1 }
+            let ey = if d == 1 { 5 } else if d == 3 { 1 } else { 1 }
+            let dark = blood_game_kit.rgb(10, 30, 20)
+            if d == 0 || d == 2 {
+                blood_game_kit.fill_rect(mut fb, W, H, x + ex, y + 1, 2, 2, dark)
+                blood_game_kit.fill_rect(mut fb, W, H, x + ex, y + 5, 2, 2, dark)
+            } else {
+                blood_game_kit.fill_rect(mut fb, W, H, x + 1, y + ey, 2, 2, dark)
+                blood_game_kit.fill_rect(mut fb, W, H, x + 5, y + ey, 2, 2, dark)
+            }
+        } else if k == n - 1 {
+            // tail shrinks toward the segment in front of it as it leaves its cell
+            // direction the tail is travelling: from where it was to where it is going
+            let ddx = cx - px
+            let ddy = cy - py
+            let shrink = if moving && (ddx != 0 || ddy != 0) { CELL * prog / speed.to_i32() } else { 0 }
+            let tx = x + 1 + (if ddx > 0 { shrink } else { 0 })
+            let ty = y + 1 + (if ddy > 0 { shrink } else { 0 })
+            let tw = CELL - 2 - (if ddx != 0 { shrink } else { 0 })
+            let th = CELL - 2 - (if ddy != 0 { shrink } else { 0 })
+            if tw > 0 && th > 0 { blood_game_kit.fill_rect(mut fb, W, H, tx, ty, tw, th, shade) }
+        } else {
+            blood_game_kit.fill_rect(mut fb, W, H, x + 1, y + 1, CELL - 2, CELL - 2, shade)
+        }
+        i -= 1
+    }
+}
+
+fn draw_hud(s: [u8], mut fb: [u8]) {
+    blood_game_kit.fill_rect(mut fb, W, H, 0, 0, W, TOP, blood_game_kit.rgb(8, 10, 14))
+    blood_game_kit.text(mut fb, W, H, 2, 1, "SCORE", blood_game_kit.rgb(150, 160, 170))
+    blood_game_kit.text(mut fb, W, H, 24, 1, blood_game_kit.digits(get(s, S_SCORE), 4), blood_game_kit.WHITE)
+    blood_game_kit.text(mut fb, W, H, 100, 1, "BEST", blood_game_kit.rgb(150, 160, 170))
+    blood_game_kit.text(mut fb, W, H, 118, 1, blood_game_kit.digits(get(s, S_BEST), 4), blood_game_kit.YELLOW)
+    blood_game_kit.hline(mut fb, W, H, 0, TOP - 1, W, blood_game_kit.rgb(60, 20, 30))
+}
+
+fn panel(mut fb: [u8], x: i32, y: i32, w: i32, h: i32) {
+    blood_game_kit.fill_rect(mut fb, W, H, x, y, w, h, blood_game_kit.rgb(6, 8, 12))
+    blood_game_kit.stroke_rect(mut fb, W, H, x, y, w, h, blood_game_kit.rgb(200, 40, 60))
+}
+
+fn draw_state(s: [u8], mut fb: [u8]) {
+    blood_game_kit.clear(mut fb, blood_game_kit.BLACK)
+    let scene = blood_game_kit.scene_get(s, S_SCENE)
+    let frame = get(s, S_FRAME)
+    draw_board(s, mut fb)
+    draw_hud(s, mut fb)
+
+    if scene == PH_TITLE {
+        panel(mut fb, 22, 30, 116, 62)
+        blood_game_kit.text_centered(mut fb, W, H, 38, "SERPENTRAIL", blood_game_kit.rgb(120, 240, 140))
+        blood_game_kit.text_centered(mut fb, W, H, 50, "A SNAKE GAME IN BLOOD", blood_game_kit.rgb(170, 180, 190))
+        if (frame / 30) % 2 == 0 { blood_game_kit.text_centered(mut fb, W, H, 64, "PRESS SPACE", blood_game_kit.YELLOW) }
+        blood_game_kit.text_centered(mut fb, W, H, 78, "ARROWS OR WASD", blood_game_kit.rgb(150, 150, 150))
+    } else if scene == PH_PAUSE {
+        panel(mut fb, 40, 46, 80, 28)
+        blood_game_kit.text_centered(mut fb, W, H, 52, "PAUSED", blood_game_kit.WHITE)
+        blood_game_kit.text_centered(mut fb, W, H, 62, "P TO RESUME", blood_game_kit.rgb(170, 180, 190))
+    } else if scene == PH_OVER {
+        panel(mut fb, 30, 38, 100, 46)
+        blood_game_kit.text_centered(mut fb, W, H, 44, "GAME OVER", blood_game_kit.rgb(240, 70, 80))
+        let sc = "SCORE "
+        let line = sc
+        line.push(score_text(get(s, S_SCORE)))
+        blood_game_kit.text_centered(mut fb, W, H, 56, line, blood_game_kit.WHITE)
+        if get(s, S_NEWBEST) == 1 {
+            blood_game_kit.text_centered(mut fb, W, H, 66, "NEW BEST!", blood_game_kit.YELLOW)
+        } else if blood_game_kit.timer_get(s, S_TIMER) > 30 && (frame / 30) % 2 == 0 {
+            blood_game_kit.text_centered(mut fb, W, H, 66, "PRESS SPACE", blood_game_kit.rgb(170, 180, 190))
+        }
+    } else if scene == PH_WON {
+        panel(mut fb, 30, 42, 100, 36)
+        blood_game_kit.text_centered(mut fb, W, H, 48, "YOU FILLED IT!", blood_game_kit.YELLOW)
+        blood_game_kit.text_centered(mut fb, W, H, 62, "PRESS SPACE", blood_game_kit.WHITE)
+    }
+}
+
+@export("game_state_bytes")
+pub fn state_bytes() -> u32 { STATE_BYTES.to_u32() }
+
+@export("game_fb_bytes")
+pub fn fb_bytes() -> u32 { blood_game_kit.fb_bytes(W, H) }
+
+@export("game_width")
+pub fn width() -> u32 { W.to_u32() }
+
+@export("game_height")
+pub fn height() -> u32 { H.to_u32() }
+
+@export("game_init")
+pub fn init(mut s: [u8]) -> u32 {
+    init_state(mut s)
+    1
+}
+
+@export("game_tick")
+pub fn tick(mut s: [u8], input: u32) -> u32 { tick_state(mut s, input) }
+
+@export("game_draw")
+pub fn draw(s: [u8], mut fb: [u8]) -> u32 {
+    draw_state(s, mut fb)
+    blood_game_kit.scene_get(s, S_SCENE)
+}
+
+@export("game_get")
+pub fn get_slot(s: [u8], slot: u32) -> u32 { blood_game_kit.slot_get(s, slot.to_u64()) }
+
+/// Sets the saved high score (loaded from localStorage by the page).
+@export("game_set_best")
+pub fn set_best(mut s: [u8], best: u32) -> u32 {
+    if best > get(s, S_BEST) { set(mut s, S_BEST, best) }
+    get(s, S_BEST)
+}
+
+/// Seeds the random generator, e.g. from the clock.
+@export("game_seed")
+pub fn seed(mut s: [u8], v: u32) -> u32 {
+    blood_game_kit.rng_seed(mut s, S_RNG, v)
+    1
+}
+
+@export("serpentrail_root")
+pub fn root(flag: u32) -> u32 { STATE_BYTES.to_u32() + flag }

@@ -1,0 +1,28 @@
+/// Scenes (title, play, game over, ...) are just a number in a state slot.
+/// `scene_set` also resets a timer slot so each scene can count its own frames.
+namespace blood_game_kit
+
+/// Current scene id.
+pub fn scene_get(s: [u8], scene_slot: u64) -> u32 { slot_get(s, scene_slot) }
+
+/// True when the current scene is `id`.
+pub fn scene_is(s: [u8], scene_slot: u64, id: u32) -> bool { slot_get(s, scene_slot) == id }
+
+/// Switches to scene `id` and sets the timer slot to zero.
+pub fn scene_set(mut s: [u8], scene_slot: u64, timer_slot: u64, id: u32) {
+    slot_set(mut s, scene_slot, id)
+    slot_set(mut s, timer_slot, 0)
+}
+
+/// Adds one frame to the timer slot and returns the new count.
+pub fn timer_tick(mut s: [u8], timer_slot: u64) -> u32 { slot_add(mut s, timer_slot, 1) }
+
+/// Timer value.
+pub fn timer_get(s: [u8], timer_slot: u64) -> u32 { slot_get(s, timer_slot) }
+
+/// Counts a timer down by one without going below zero. Returns true when it reaches zero.
+pub fn timer_down(mut s: [u8], timer_slot: u64) -> bool {
+    let t = slot_get(s, timer_slot)
+    if t > 0 { slot_set(mut s, timer_slot, t - 1) }
+    slot_get(s, timer_slot) == 0
+}

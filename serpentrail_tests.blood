@@ -1,0 +1,253 @@
+namespace serpentrail
+
+fn fresh() -> Vec<u8> {
+    let s = Vec.filled<u8>(STATE_BYTES, 0)
+    init_state(mut s)
+    s
+}
+
+fn run(mut s: [u8], input: u32, frames: u32) {
+    for _ in 0..frames { let _ = tick_state(mut s, input) }
+}
+
+fn step_once(mut s: [u8]) {
+    let guard = 0u32
+    let before_x = body_x(s, 0)
+    let before_y = body_y(s, 0)
+    while guard < 40 {
+        let _ = tick_state(mut s, 0)
+        if body_x(s, 0) != before_x || body_y(s, 0) != before_y || scene_of(s) != PH_PLAY { return }
+        guard += 1
+    }
+}
+
+fn scene_of(s: [u8]) -> u32 { blood_game_kit.scene_get(s, S_SCENE) }
+
+test "starts on the title screen with a snake of length 4" {
+    let s = fresh()
+    assert scene_of(s) == PH_TITLE
+    assert get(s, S_LEN) == 4
+    assert body_x(s, 0) == 6 && body_y(s, 0) == 7
+    assert body_x(s, 3) == 3
+}
+
+test "space starts the game and the snake moves right" {
+    let s = fresh()
+    run(mut s, blood_game_kit.IN_A, 1)
+    run(mut s, 0, 1)
+    assert scene_of(s) == PH_PLAY
+    step_once(mut s)
+    assert body_x(s, 0) == 7 && body_y(s, 0) == 7
+    assert body_x(s, 1) == 6
+}
+
+test "turning up changes direction, reversing is ignored" {
+    let s = fresh()
+    start_round(mut s)
+    run(mut s, blood_game_kit.IN_LEFT, 1)
+    run(mut s, 0, 1)
+    step_once(mut s)
+    assert get(s, S_DIR) == 0
+    run(mut s, blood_game_kit.IN_UP, 1)
+    run(mut s, 0, 1)
+    step_once(mut s)
+    assert get(s, S_DIR) == 3
+    assert body_y(s, 0) < 7
+}
+
+test "eating food grows the snake and scores 10" {
+    let s = fresh()
+    start_round(mut s)
+    set(mut s, S_FOOD_X, 7)
+    set(mut s, S_FOOD_Y, 7)
+    step_once(mut s)
+    assert get(s, S_SCORE) == 10
+    assert get(s, S_LEN) == 5
+    assert !(get(s, S_FOOD_X) == 7 && get(s, S_FOOD_Y) == 7)
+}
+
+test "hitting a wall ends the game and records the best score" {
+    let s = fresh()
+    start_round(mut s)
+    set(mut s, S_SCORE, 30)
+    for _ in 0..20 { step_once(mut s) }
+    assert scene_of(s) == PH_OVER
+    assert get(s, S_BEST) == 30
+    assert get(s, S_NEWBEST) == 1
+}
+
+test "running into itself ends the game" {
+    let s = fresh()
+    start_round(mut s)
+    // length 6 snake going right; turn up, left, down to bite its own body
+    set(mut s, S_LEN, 6)
+    for i in 0..6u32 { set_body(mut s, i, 8 - i.to_i32(), 7) }
+    set(mut s, S_FOOD_X, 19)
+    set(mut s, S_FOOD_Y, 0)
+    run(mut s, blood_game_kit.IN_UP, 1)
+    run(mut s, 0, 1)
+    step_once(mut s)
+    assert body_y(s, 0) == 6
+    run(mut s, blood_game_kit.IN_LEFT, 1)
+    run(mut s, 0, 1)
+    step_once(mut s)
+    run(mut s, blood_game_kit.IN_DOWN, 1)
+    run(mut s, 0, 1)
+    step_once(mut s)
+    assert scene_of(s) == PH_OVER
+}
+
+test "pause freezes the snake and resumes" {
+    let s = fresh()
+    start_round(mut s)
+    run(mut s, blood_game_kit.IN_B, 1)
+    run(mut s, 0, 1)
+    assert scene_of(s) == PH_PAUSE
+    let x = body_x(s, 0)
+    run(mut s, 0, 60)
+    assert body_x(s, 0) == x
+    run(mut s, blood_game_kit.IN_B, 1)
+    run(mut s, 0, 1)
+    assert scene_of(s) == PH_PLAY
+}
+
+test "food never spawns on the snake" {
+    let s = fresh()
+    start_round(mut s)
+    for _ in 0..200 {
+        place_food(mut s)
+        let fx = get(s, S_FOOD_X).to_i32()
+        let fy = get(s, S_FOOD_Y).to_i32()
+        assert !occupied(s, fx, fy, false)
+        assert fx >= 0 && fx < COLS && fy >= 0 && fy < ROWS
+    }
+}
+
+test "speed increases every 50 points but not below 4 frames" {
+    let s = fresh()
+    start_round(mut s)
+    for k in 0..5 {
+        let hx = body_x(s, 0)
+        let hy = body_y(s, 0)
+        set(mut s, S_FOOD_X, (hx + 1).to_u32())
+        set(mut s, S_FOOD_Y, hy.to_u32())
+        step_once(mut s)
+    }
+    assert get(s, S_SCORE) == 50
+    assert get(s, S_SPEED) == 8
+}
+
+test "high score from localStorage is applied" {
+    let s = fresh()
+    assert set_best(mut s, 120) == 120
+    assert set_best(mut s, 20) == 120
+    assert get(s, S_BEST) == 120
+}
+
+test "restart after game over resets the score" {
+    let s = fresh()
+    start_round(mut s)
+    set(mut s, S_SCORE, 40)
+    for _ in 0..20 { step_once(mut s) }
+    assert scene_of(s) == PH_OVER
+    run(mut s, 0, 40)
+    run(mut s, blood_game_kit.IN_A, 1)
+    run(mut s, 0, 1)
+    assert scene_of(s) == PH_PLAY
+    assert get(s, S_SCORE) == 0
+    assert get(s, S_BEST) == 40
+}
+
+test "drawing produces a framebuffer with the snake visible" {
+    let s = fresh()
+    start_round(mut s)
+    let fb = Vec.filled<u8>(blood_game_kit.fb_bytes(W, H).to_u64(), 0)
+    assert draw(s, mut fb) == PH_PLAY
+    let x = cell_px(6) + 3
+    let y = TOP + cell_px(7) + 3
+    let i = ((y * W + x) * 4).to_u64()
+    assert fb[i] == 150 && fb[i + 1] == 245 && fb[i + 2] == 160
+}
+
+fn prev_x(s: [u8], i: u32) -> i32 { (get(s, PREV_BODY + i.to_u64()) & 255).to_i32() }
+fn prev_y(s: [u8], i: u32) -> i32 { ((get(s, PREV_BODY + i.to_u64()) >> 8) & 255).to_i32() }
+
+test "two quick turns are both buffered and applied on consecutive steps" {
+    let s = fresh()
+    start_round(mut s)
+    // going right: press up, then left before the next step
+    let _ = tick_state(mut s, blood_game_kit.IN_UP)
+    let _ = tick_state(mut s, 0)
+    let _ = tick_state(mut s, blood_game_kit.IN_LEFT)
+    let _ = tick_state(mut s, 0)
+    assert get(s, S_QCOUNT) == 2
+    step_once(mut s)
+    assert get(s, S_DIR) == 3
+    step_once(mut s)
+    assert get(s, S_DIR) == 2
+    assert get(s, S_QCOUNT) == 0
+}
+
+test "a buffered turn cannot be reversed by the next press" {
+    let s = fresh()
+    start_round(mut s)
+    let _ = tick_state(mut s, blood_game_kit.IN_UP)
+    let _ = tick_state(mut s, 0)
+    let _ = tick_state(mut s, blood_game_kit.IN_DOWN)
+    let _ = tick_state(mut s, 0)
+    assert get(s, S_QCOUNT) == 1
+    step_once(mut s)
+    assert get(s, S_DIR) == 3
+}
+
+test "previous body positions are kept for smooth sliding" {
+    let s = fresh()
+    start_round(mut s)
+    assert prev_x(s, 0) == 6 && prev_y(s, 0) == 7
+    step_once(mut s)
+    assert body_x(s, 0) == 7
+    assert prev_x(s, 0) == 6
+    assert prev_x(s, 1) == 5
+    assert get(s, S_MOVE) == 0
+}
+
+test "growing keeps the new tail where the old tail was" {
+    let s = fresh()
+    start_round(mut s)
+    set(mut s, S_FOOD_X, 7)
+    set(mut s, S_FOOD_Y, 7)
+    step_once(mut s)
+    assert get(s, S_LEN) == 5
+    assert body_x(s, 4) == 3 && body_y(s, 4) == 7
+    assert prev_x(s, 4) == 3 && prev_y(s, 4) == 7
+}
+
+test "speed keeps increasing down to 4 frames per step" {
+    let s = fresh()
+    start_round(mut s)
+    for k in 0..40 {
+        if scene_of(s) != PH_PLAY { break }
+        let hx = body_x(s, 0)
+        let hy = body_y(s, 0)
+        // keep the snake on row 7 going right; stop before the wall
+        if hx >= 18 { break }
+        set(mut s, S_FOOD_X, (hx + 1).to_u32())
+        set(mut s, S_FOOD_Y, hy.to_u32())
+        step_once(mut s)
+    }
+    assert get(s, S_SCORE) >= 100
+    assert get(s, S_SPEED) == 7
+}
+
+test "the game over panel shows the final score" {
+    let s = fresh()
+    start_round(mut s)
+    set(mut s, S_FOOD_X, 7)
+    set(mut s, S_FOOD_Y, 7)
+    step_once(mut s)
+    for _ in 0..20 { step_once(mut s) }
+    assert scene_of(s) == PH_OVER
+    assert get(s, S_SCORE) == 10
+    let fb = Vec.filled<u8>(blood_game_kit.fb_bytes(W, H).to_u64(), 0)
+    assert draw(s, mut fb) == PH_OVER
+}

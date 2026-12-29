@@ -1,0 +1,18 @@
+/// Sound is played by the host. Each tick returns a bit mask of sound events;
+/// the browser host maps each bit to a short beep (see host/blood-game-host.js).
+/// A game stores the events of the current tick in one state slot.
+namespace blood_game_kit
+
+/// Adds event bits to the event slot.
+pub fn event_add(mut s: [u8], slot: u64, ev: u32) {
+    slot_set(mut s, slot, slot_get(s, slot) | ev)
+}
+
+/// Clears the event slot (call at the start of each tick).
+pub fn event_clear(mut s: [u8], slot: u64) { slot_set(mut s, slot, 0) }
+
+/// Returns the events collected this tick.
+pub fn event_take(s: [u8], slot: u64) -> u32 { slot_get(s, slot) }
+
+/// True when event bit `ev` is set.
+pub fn event_has(events: u32, ev: u32) -> bool { events & ev != 0 }

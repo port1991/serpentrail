@@ -1,0 +1,98 @@
+/// Software drawing into an RGBA framebuffer (4 bytes per pixel, row major).
+/// Every function clips to the `w` x `h` screen, so off-screen drawing is safe.
+namespace blood_game_kit
+
+@derive(Copy, Eq)
+pub struct Color {
+    pub r: u8
+    pub g: u8
+    pub b: u8
+}
+
+pub const WHITE: Color = Color { r: 255, g: 255, b: 255 }
+pub const BLACK: Color = Color { r: 0, g: 0, b: 0 }
+pub const GREEN: Color = Color { r: 0, g: 230, b: 0 }
+pub const RED: Color = Color { r: 255, g: 60, b: 60 }
+pub const YELLOW: Color = Color { r: 255, g: 220, b: 0 }
+pub const CYAN: Color = Color { r: 0, g: 220, b: 255 }
+
+/// Makes a color.
+pub fn rgb(r: u8, g: u8, b: u8) -> Color { Color { r: r, g: g, b: b } }
+
+/// Bytes in a `w` x `h` RGBA framebuffer.
+pub fn fb_bytes(w: i32, h: i32) -> u32 { (w * h * 4).to_u32() }
+
+/// Sets one pixel. Pixels outside the screen are ignored.
+pub fn put(mut fb: [u8], w: i32, h: i32, x: i32, y: i32, c: Color) {
+    if x < 0 || y < 0 || x >= w || y >= h { return }
+    let i = ((y * w + x) * 4).to_u64()
+    if i + 3 >= fb.len { return }
+    fb[i] = c.r
+    fb[i + 1] = c.g
+    fb[i + 2] = c.b
+    fb[i + 3] = 255
+}
+
+/// Fills the whole framebuffer with one color.
+pub fn clear(mut fb: [u8], c: Color) {
+    let n = fb.len / 4
+    for p in 0..n {
+        let i = p * 4
+        fb[i] = c.r
+        fb[i + 1] = c.g
+        fb[i + 2] = c.b
+        fb[i + 3] = 255
+    }
+}
+
+/// Fills a rectangle.
+pub fn fill_rect(mut fb: [u8], w: i32, h: i32, x: i32, y: i32, rw: i32, rh: i32, c: Color) {
+    for yy in y..(y + rh) {
+        for xx in x..(x + rw) { put(mut fb, w, h, xx, yy, c) }
+    }
+}
+
+/// Draws a 1-pixel rectangle outline.
+pub fn stroke_rect(mut fb: [u8], w: i32, h: i32, x: i32, y: i32, rw: i32, rh: i32, c: Color) {
+    if rw <= 0 || rh <= 0 { return }
+    for xx in x..(x + rw) {
+        put(mut fb, w, h, xx, y, c)
+        put(mut fb, w, h, xx, y + rh - 1, c)
+    }
+    for yy in y..(y + rh) {
+        put(mut fb, w, h, x, yy, c)
+        put(mut fb, w, h, x + rw - 1, yy, c)
+    }
+}
+
+/// Draws a horizontal line of `len` pixels.
+pub fn hline(mut fb: [u8], w: i32, h: i32, x: i32, y: i32, len: i32, c: Color) {
+    for xx in x..(x + len) { put(mut fb, w, h, xx, y, c) }
+}
+
+/// Draws a vertical line of `len` pixels.
+pub fn vline(mut fb: [u8], w: i32, h: i32, x: i32, y: i32, len: i32, c: Color) {
+    for yy in y..(y + len) { put(mut fb, w, h, x, yy, c) }
+}
+
+/// Draws a 1-bit sprite written as text rows. `#` is a pixel of color `c`, any
+/// other character is transparent. Example: `["..##..", ".####.", "######"]`.
+pub fn sprite(mut fb: [u8], w: i32, h: i32, x: i32, y: i32, rows: [str], c: Color) {
+    for ry in 0..rows.len {
+        let row = rows[ry]
+        for rx in 0..row.len {
+            if std.text.byte(row, rx) == 35u8 {
+                put(mut fb, w, h, x + rx.to_i32(), y + ry.to_i32(), c)
+            }
+        }
+    }
+}
+
+/// Width in pixels of a sprite's widest row.
+pub fn sprite_width(rows: [str]) -> i32 {
+    let best = 0u64
+    for ry in 0..rows.len {
+        if rows[ry].len > best { best = rows[ry].len }
+    }
+    best.to_i32()
+}

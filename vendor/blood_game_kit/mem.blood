@@ -1,0 +1,40 @@
+/// Game state lives in a byte buffer owned by the host (wasm memory in the browser).
+/// Values are stored as little-endian 32-bit words in numbered slots, exactly as in
+/// the Space Invaders engine this kit was extracted from.
+namespace blood_game_kit
+
+/// Reads the unsigned 32-bit word in `slot`.
+pub fn slot_get(s: [u8], slot: u64) -> u32 {
+    let i = slot * 4
+    s[i].to_u32() | (s[i + 1].to_u32() << 8) | (s[i + 2].to_u32() << 16) | (s[i + 3].to_u32() << 24)
+}
+
+/// Reads the word in `slot` as a signed 32-bit integer (positions, velocities).
+pub fn slot_get_i32(s: [u8], slot: u64) -> i32 { slot_get(s, slot).to_i32() }
+
+/// Writes an unsigned 32-bit word to `slot`.
+pub fn slot_set(mut s: [u8], slot: u64, v: u32) {
+    let i = slot * 4
+    s[i] = v.to_u8()
+    s[i + 1] = (v >> 8).to_u8()
+    s[i + 2] = (v >> 16).to_u8()
+    s[i + 3] = (v >> 24).to_u8()
+}
+
+/// Writes a signed 32-bit integer to `slot`.
+pub fn slot_set_i32(mut s: [u8], slot: u64, v: i32) { slot_set(mut s, slot, v.to_u32()) }
+
+/// Adds `by` to the word in `slot` (wrapping) and returns the new value.
+pub fn slot_add(mut s: [u8], slot: u64, by: u32) -> u32 {
+    let v = slot_get(s, slot).wrapping_add(by)
+    slot_set(mut s, slot, v)
+    v
+}
+
+/// Sets every byte of the state buffer to zero.
+pub fn state_clear(mut s: [u8]) {
+    for i in 0..s.len { s[i] = 0 }
+}
+
+/// Bytes needed to hold `slots` 32-bit slots.
+pub fn slots_bytes(slots: u64) -> u32 { (slots * 4).to_u32() }

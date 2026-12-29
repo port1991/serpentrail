@@ -1,0 +1,116 @@
+/// Built-in 3x5 pixel font: digits, A-Z (lowercase is drawn as uppercase),
+/// space, `-`, `=`, `?`, `.`, `:`, `!`, `/`. Each glyph is 3 wide and 5 tall,
+/// and text advances 4 pixels per character.
+namespace blood_game_kit
+
+pub const FONT_W: i32 = 3
+pub const FONT_H: i32 = 5
+pub const FONT_ADVANCE: i32 = 4
+
+/// Rows of the glyph for byte `c`. Unknown characters are blank.
+pub fn glyph(c: u8) -> [str; 5] {
+    let k = if c >= 97 && c <= 122 { c - 32 } else { c }
+    match k {
+    48 => ["###", "#.#", "#.#", "#.#", "###"],
+    49 => [".#.", "##.", ".#.", ".#.", "###"],
+    50 => ["###", "..#", "###", "#..", "###"],
+    51 => ["###", "..#", "###", "..#", "###"],
+    52 => ["#.#", "#.#", "###", "..#", "..#"],
+    53 => ["###", "#..", "###", "..#", "###"],
+    54 => ["###", "#..", "###", "#.#", "###"],
+    55 => ["###", "..#", "..#", ".#.", ".#."],
+    56 => ["###", "#.#", "###", "#.#", "###"],
+    57 => ["###", "#.#", "###", "..#", "###"],
+    65 => ["###", "#.#", "###", "#.#", "#.#"],
+    66 => ["##.", "#.#", "##.", "#.#", "##."],
+    67 => ["###", "#..", "#..", "#..", "###"],
+    68 => ["##.", "#.#", "#.#", "#.#", "##."],
+    69 => ["###", "#..", "##.", "#..", "###"],
+    70 => ["###", "#..", "##.", "#..", "#.."],
+    71 => ["###", "#..", "#.#", "#.#", "###"],
+    72 => ["#.#", "#.#", "###", "#.#", "#.#"],
+    73 => ["###", ".#.", ".#.", ".#.", "###"],
+    74 => ["..#", "..#", "..#", "#.#", "###"],
+    75 => ["#.#", "#.#", "##.", "#.#", "#.#"],
+    76 => ["#..", "#..", "#..", "#..", "###"],
+    77 => ["#.#", "###", "###", "#.#", "#.#"],
+    78 => ["##.", "#.#", "#.#", "#.#", "#.#"],
+    79 => ["###", "#.#", "#.#", "#.#", "###"],
+    80 => ["###", "#.#", "###", "#..", "#.."],
+    81 => ["###", "#.#", "#.#", "###", "..#"],
+    82 => ["###", "#.#", "##.", "#.#", "#.#"],
+    83 => ["###", "#..", "###", "..#", "###"],
+    84 => ["###", ".#.", ".#.", ".#.", ".#."],
+    85 => ["#.#", "#.#", "#.#", "#.#", "###"],
+    86 => ["#.#", "#.#", "#.#", "#.#", ".#."],
+    87 => ["#.#", "#.#", "###", "###", "#.#"],
+    88 => ["#.#", "#.#", ".#.", "#.#", "#.#"],
+    89 => ["#.#", "#.#", ".#.", ".#.", ".#."],
+    90 => ["###", "..#", ".#.", "#..", "###"],
+    45 => ["...", "...", "###", "...", "..."],
+    61 => ["...", "###", "...", "###", "..."],
+    63 => ["###", "..#", ".##", "...", ".#."],
+    46 => ["...", "...", "...", "...", ".#."],
+    58 => ["...", ".#.", "...", ".#.", "..."],
+    33 => [".#.", ".#.", ".#.", "...", ".#."],
+    47 => ["..#", "..#", ".#.", "#..", "#.."],
+    _ => ["...", "...", "...", "...", "..."],
+    }
+}
+
+
+/// Draws text with the built-in font.
+pub fn text(mut fb: [u8], w: i32, h: i32, x: i32, y: i32, t: str, c: Color) {
+    for i in 0..t.len {
+        let rows = glyph(std.text.byte(t, i))
+        sprite(mut fb, w, h, x + (i * 4).to_i32(), y, rows, c)
+    }
+}
+
+/// Width in pixels of text drawn with the built-in font.
+pub fn text_width(t: str) -> i32 {
+    if t.len == 0 { 0 } else { (t.len * 4).to_i32() - 1 }
+}
+
+/// Draws text centered horizontally on a `w`-wide screen.
+pub fn text_centered(mut fb: [u8], w: i32, h: i32, y: i32, t: str, c: Color) {
+    text(mut fb, w, h, (w - text_width(t)) / 2, y, t, c)
+}
+
+/// Draws text scaled up by `scale` (each font pixel becomes a `scale` x `scale` block).
+pub fn text_scaled(mut fb: [u8], w: i32, h: i32, x: i32, y: i32, t: str, scale: i32, c: Color) {
+    if scale <= 1 {
+        text(mut fb, w, h, x, y, t, c)
+        return
+    }
+    for i in 0..t.len {
+        let rows = glyph(std.text.byte(t, i))
+        for ry in 0..5u64 {
+            let row = rows[ry]
+            for rx in 0..row.len {
+                if std.text.byte(row, rx) == 35u8 {
+                    let px = x + (i.to_i32() * 4 + rx.to_i32()) * scale
+                    let py = y + ry.to_i32() * scale
+                    fill_rect(mut fb, w, h, px, py, scale, scale, c)
+                }
+            }
+        }
+    }
+}
+
+/// Formats `n` as decimal text with leading zeros, `width` digits wide (1..10).
+/// Larger numbers keep their last `width` digits.
+pub fn digits(n: u32, width: u64) -> str {
+    let count = if width == 0 { 1u64 } else if width > 10 { 10u64 } else { width }
+    let out = std.bytes.Bytes.new()
+    for i in 0..count {
+        let place = count - 1 - i
+        let div = 1u32
+        for _ in 0..place { div = div * 10 }
+        out.push_byte(48u8 + ((n / div) % 10).to_u8())
+    }
+    out.to_str() ?? "0"
+}
+
+/// Four-digit score text, as used by Space Invaders.
+pub fn digits4(n: u32) -> str { digits(n, 4) }

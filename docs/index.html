@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Serpentrail - Snake in Blood</title>
+<meta name="description" content="Serpentrail, a Snake game written in the Blood programming language and compiled to WebAssembly.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='3' fill='%23080a0e'/><path d='M3 11h6a2 2 0 0 0 0-4H6a2 2 0 0 1 0-4h5' stroke='%2378f08c' stroke-width='2' fill='none'/><circle cx='12.5' cy='3' r='1.2' fill='%23e62840'/></svg>">
+<style>
+  html, body { margin: 0; min-height: 100%; background: #07090c; color: #ddd; font-family: ui-monospace, Menlo, Consolas, monospace; }
+  body { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 18px 8px 12px; touch-action: none; box-sizing: border-box; }
+  h1 { margin: 0; font-size: 22px; letter-spacing: 4px; color: #78f08c; font-weight: 600; }
+  h1 span { color: #e62840; }
+  canvas { image-rendering: pixelated; image-rendering: crisp-edges; background: #000; width: min(96vw, calc(78vh * 160 / 120)); height: auto; border: 2px solid #2a1218; border-radius: 6px; box-shadow: 0 0 30px rgba(200, 30, 50, 0.18); }
+  .bar { display: flex; gap: 14px; align-items: center; font-size: 13px; color: #9a9a9a; flex-wrap: wrap; justify-content: center; }
+  .bar b { color: #ffd800; font-weight: 600; }
+  button { font: inherit; color: #eee; background: #15181d; border: 1px solid #3a3f47; border-radius: 8px; padding: 8px 12px; cursor: pointer; }
+  #touch { display: grid; grid-template-columns: repeat(3, 64px); grid-template-rows: repeat(2, 56px); gap: 8px; justify-content: center; }
+  #touch button { font-size: 22px; user-select: none; padding: 0; }
+  #touch .up { grid-column: 2; }
+  #touch .left { grid-column: 1; grid-row: 2; }
+  #touch .down { grid-column: 2; grid-row: 2; }
+  #touch .right { grid-column: 3; grid-row: 2; }
+  #touch .go { grid-column: 3; grid-row: 1; font-size: 12px; }
+  #touch .pause { grid-column: 1; grid-row: 1; font-size: 12px; }
+  @media (pointer: fine) { #touch { display: none; } }
+  .help { font-size: 12px; color: #777; text-align: center; line-height: 1.6; }
+  footer { font-size: 12px; color: #666; text-align: center; margin-top: 4px; }
+  footer a { color: #9aa; }
+  .err { color: #ff6060; }
+</style>
+</head>
+<body>
+  <h1>SERPENT<span>RAIL</span></h1>
+  <canvas id="screen" width="160" height="120" aria-label="Serpentrail game screen"></canvas>
+  <div class="bar">
+    <span id="status">Loading Blood...</span>
+    <span>High score: <b id="best">0</b></span>
+    <button id="mute" type="button">Sound: on</button>
+  </div>
+  <div id="touch">
+    <button type="button" class="pause" data-bit="32" aria-label="Pause">II</button>
+    <button type="button" class="up" data-bit="4" aria-label="Up">&#9650;</button>
+    <button type="button" class="go" data-bit="16" aria-label="Start">START</button>
+    <button type="button" class="left" data-bit="1" aria-label="Left">&#9664;</button>
+    <button type="button" class="down" data-bit="8" aria-label="Down">&#9660;</button>
+    <button type="button" class="right" data-bit="2" aria-label="Right">&#9654;</button>
+  </div>
+  <div class="help">Move: arrow keys or WASD &middot; Start: Space or Enter &middot; Pause: P or K<br>Eat the red drops, avoid the walls and your own tail. It gets faster every 50 points.</div>
+  <footer>Serpentrail by <a href="https://zatoshi.dev">zatoshi.dev</a> &middot; built with the Blood programming language &middot; <a href="https://github.com/port1991/serpentrail">source on GitHub</a><br>Independent project, not affiliated with or endorsed by the Blood project.</footer>
+<script type="module">
+import { start } from "./blood-game-host.js";
+
+const KEY_STORE = "serpentrail.highscore";
+function loadBest() {
+  try { return Number(localStorage.getItem(KEY_STORE)) || 0; } catch (e) { return 0; }
+}
+function saveBest(v) {
+  try { localStorage.setItem(KEY_STORE, String(v)); } catch (e) { /* storage may be blocked */ }
+}
+
+start({
+  wasm: "serpentrail.wasm",
+  canvas: "#screen",
+  status: "#status",
+  mute: "#mute",
+  touch: "#touch",
+  keys: { KeyP: 32 },
+  sounds: { 1: [880, 0.07], 2: [140, 0.35, "sawtooth"], 4: [520, 0.08], 8: [300, 0.02], 16: [1040, 0.5] },
+}).then((api) => {
+  const e = api.exports;
+  const sp = api.statePtr;
+  const len = e.game_state_bytes();
+  if (e.game_set_best) e.game_set_best(sp, len, loadBest());
+  if (e.game_seed) e.game_seed(sp, len, (Date.now() ^ 0x9e3779b9) >>> 0);
+  const bestEl = document.getElementById("best");
+  let shown = loadBest();
+  bestEl.textContent = String(shown);
+  setInterval(() => {
+    const best = api.slot(10);
+    if (best > shown) {
+      shown = best;
+      saveBest(best);
+      bestEl.textContent = String(best);
+    }
+  }, 200);
+  // swipe controls on the canvas
+  const canvas = document.getElementById("screen");
+  let sx = 0, sy = 0;
+  canvas.addEventListener("pointerdown", (ev) => { sx = ev.clientX; sy = ev.clientY; });
+  canvas.addEventListener("pointerup", (ev) => {
+    const dx = ev.clientX - sx, dy = ev.clientY - sy;
+    if (Math.abs(dx) < 20 && Math.abs(dy) < 20) {
+      window.dispatchEvent(new KeyboardEvent("keydown", { code: "Space" }));
+      window.dispatchEvent(new KeyboardEvent("keyup", { code: "Space" }));
+      return;
+    }
+    const code = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? "ArrowRight" : "ArrowLeft") : (dy > 0 ? "ArrowDown" : "ArrowUp");
+    window.dispatchEvent(new KeyboardEvent("keydown", { code }));
+    setTimeout(() => window.dispatchEvent(new KeyboardEvent("keyup", { code })), 60);
+  });
+}).catch((err) => {
+  const status = document.getElementById("status");
+  status.textContent = String(err && err.message ? err.message : err);
+  status.className = "err";
+  console.error(err);
+});
+</script>
+</body>
+</html>

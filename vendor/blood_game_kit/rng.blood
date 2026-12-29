@@ -1,0 +1,32 @@
+/// Deterministic xorshift32 random numbers stored in a state slot, so a game
+/// replays identically from the same seed and inputs.
+namespace blood_game_kit
+
+/// Seeds the generator in `slot`. A zero seed is replaced by a fixed non-zero one.
+pub fn rng_seed(mut s: [u8], slot: u64, seed: u32) {
+    slot_set(mut s, slot, if seed == 0 { 0x2545f491 } else { seed })
+}
+
+/// Advances the generator in `slot` and returns the next value.
+pub fn rng_next(mut s: [u8], slot: u64) -> u32 {
+    let x0 = slot_get(s, slot)
+    let x = if x0 == 0 { 0x2545f491 } else { x0 }
+    let x1 = x ^ (x << 13)
+    let x2 = x1 ^ (x1 >> 17)
+    let x3 = x2 ^ (x2 << 5)
+    slot_set(mut s, slot, x3)
+    x3
+}
+
+/// Random integer in `0..n` (returns 0 when `n` is 0).
+pub fn rng_below(mut s: [u8], slot: u64, n: u32) -> u32 {
+    if n == 0 { return 0 }
+    rng_next(mut s, slot) % n
+}
+
+/// Random integer from `lo` to `hi`, inclusive.
+pub fn rng_range(mut s: [u8], slot: u64, lo: i32, hi: i32) -> i32 {
+    if hi <= lo { return lo }
+    let span = (hi - lo + 1).to_u32()
+    lo + rng_below(mut s, slot, span).to_i32()
+}

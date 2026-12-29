@@ -1,0 +1,6 @@
+/// blood_game_kit: a small 2D game kit for Blood, extracted from a working Space Invaders engine.
+Package {
+    name: "blood_game_kit"
+    version: "0.1.0"
+    caps: []
+}

@@ -1,0 +1,104 @@
+namespace blood_game_kit
+
+test "slots round-trip unsigned and signed values" {
+    let s: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    slot_set(mut s, 0, 0xdeadbeef)
+    assert slot_get(s, 0) == 0xdeadbeef
+    slot_set_i32(mut s, 1, -7)
+    assert slot_get_i32(s, 1) == -7
+    assert slot_get(s, 2) == 0
+    assert slot_add(mut s, 3, 5) == 5
+    assert slot_add(mut s, 3, 2) == 7
+}
+
+test "rng is deterministic and stays in range" {
+    let a: [u8; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
+    let b: [u8; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
+    rng_seed(mut a, 0, 123)
+    rng_seed(mut b, 0, 123)
+    for _ in 0..50 {
+        let x = rng_next(mut a, 0)
+        assert x == rng_next(mut b, 0)
+        assert x != 0
+    }
+    for _ in 0..200 {
+        assert rng_below(mut a, 0, 6) < 6
+        let r = rng_range(mut a, 0, -3, 3)
+        assert r >= -3 && r <= 3
+    }
+    assert rng_below(mut a, 0, 0) == 0
+}
+
+test "input helpers" {
+    assert held(IN_LEFT | IN_A, IN_A)
+    assert !held(IN_LEFT, IN_A)
+    assert pressed(IN_A, 0, IN_A)
+    assert !pressed(IN_A, IN_A, IN_A)
+    assert released(0, IN_A, IN_A)
+    assert axis_x(IN_LEFT) == -1
+    assert axis_x(IN_RIGHT) == 1
+    assert axis_x(IN_LEFT | IN_RIGHT) == 0
+    assert axis_y(IN_UP) == -1
+    assert axis_y(IN_DOWN) == 1
+    assert clamp_i32(15, 0, 10) == 10
+    assert clamp_i32(-2, 0, 10) == 0
+}
+
+test "rectangle overlap" {
+    assert overlaps(rect(0, 0, 4, 4), rect(3, 3, 2, 2))
+    assert !overlaps(rect(0, 0, 4, 4), rect(4, 0, 2, 2))
+    assert overlaps_xy(0, 0, 4, 4, 3, 3, 2, 2)
+    assert contains(rect(0, 0, 4, 4), 3, 3)
+    assert !contains(rect(0, 0, 4, 4), 4, 3)
+    assert outside(rect(-5, 0, 5, 2), 10, 10)
+    assert !outside(rect(-4, 0, 5, 2), 10, 10)
+}
+
+test "scenes and timers" {
+    let s: [u8; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
+    scene_set(mut s, 0, 1, 2)
+    assert scene_is(s, 0, 2)
+    assert timer_get(s, 1) == 0
+    assert timer_tick(mut s, 1) == 1
+    assert timer_tick(mut s, 1) == 2
+    assert !timer_down(mut s, 1)
+    assert timer_down(mut s, 1)
+    assert timer_down(mut s, 1)
+}
+
+test "sound events" {
+    let s: [u8; 4] = [0, 0, 0, 0]
+    event_add(mut s, 0, 1)
+    event_add(mut s, 0, 4)
+    assert event_take(s, 0) == 5
+    assert event_has(event_take(s, 0), 4)
+    event_clear(mut s, 0)
+    assert event_take(s, 0) == 0
+}
+
+test "drawing clips and fills" {
+    let fb: [u8; 64] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    clear(mut fb, BLACK)
+    put(mut fb, 4, 4, 1, 1, rgb(255, 0, 0))
+    put(mut fb, 4, 4, -1, 1, WHITE)
+    put(mut fb, 4, 4, 9, 9, WHITE)
+    let i: u64 = 20
+    assert fb[i] == 255 && fb[i + 1] == 0 && fb[i + 3] == 255
+    fill_rect(mut fb, 4, 4, 0, 0, 4, 4, GREEN)
+    assert fb[1] == 230
+    sprite(mut fb, 4, 4, 0, 0, ["#.#", ".#."], WHITE)
+    assert fb[0] == 255 && fb[4] == 0
+    assert sprite_width(["#.#", ".#."]) == 3
+    assert fb_bytes(224, 256) == 229376
+}
+
+test "font and digits" {
+    assert digits4(42) == "0042"
+    assert digits(7, 2) == "07"
+    assert digits(123456, 4) == "3456"
+    assert text_width("AB") == 7
+    assert text_width("") == 0
+    let g = glyph(97)
+    let upper = glyph(65)
+    assert g[0] == upper[0]
+}
